@@ -1,11 +1,10 @@
-// src/app/my-playlists/page.tsx
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/app/api/auth/[...nextauth]/route';
 import { prisma } from '@/app/lib/prisma';
 import Link from 'next/link';
-import { Prisma } from '@prisma/client';
+import type { Prisma } from '@prisma/client';
 
-const playlistCardSelect = Prisma.validator<Prisma.PlaylistSelect>()({
+const playlistCardSelect = {
   id: true,
   provider: true,
   providerPlaylistId: true,
@@ -16,7 +15,8 @@ const playlistCardSelect = Prisma.validator<Prisma.PlaylistSelect>()({
   itemCount: true,
   reused: true,
   contextKey: true,
-});
+} as const satisfies Prisma.PlaylistSelect;
+
 type PlaylistCard = Prisma.PlaylistGetPayload<{ select: typeof playlistCardSelect }>;
 
 export default async function PlaylistsPage() {
@@ -29,7 +29,7 @@ export default async function PlaylistsPage() {
     );
   }
 
-  // Sort by dateKey (YYYY-MM-DD) desc, then by id as a tiebreaker.
+  // No createdAt in schema; sort by dateKey desc then id desc as tiebreaker.
   const playlists: PlaylistCard[] = await prisma.playlist.findMany({
     where: { userId: session.userId },
     orderBy: [{ dateKey: 'desc' }, { id: 'desc' }],
@@ -46,7 +46,7 @@ export default async function PlaylistsPage() {
         </div>
 
         <div className="mt-6 grid gap-4 sm:grid-cols-2">
-          {playlists.map((p) => {
+          {playlists.map((p: PlaylistCard) => {
             const displayDate = new Date(`${p.dateKey}T00:00:00Z`).toLocaleDateString();
             return (
               <a
