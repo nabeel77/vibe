@@ -1,9 +1,7 @@
-// src/app/api/auth/[...nextauth]/route.ts
 import NextAuth, { type NextAuthOptions, type Session, type User } from 'next-auth';
 import Google from 'next-auth/providers/google';
 import Spotify from 'next-auth/providers/spotify';
 import type { JWT } from 'next-auth/jwt';
-import type { OAuthConfig } from 'next-auth/providers';
 import { PrismaAdapter } from '@next-auth/prisma-adapter';
 import { prisma } from '@/app/lib/prisma';
 import { getBestAccount } from '@/app/lib/helpers/accounts';
@@ -11,23 +9,16 @@ import { getBestAccount } from '@/app/lib/helpers/accounts';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-// ---- tiny structured logger
+// ---------- tiny structured logger ----------
 function logKV(event: string, data: Record<string, unknown> = {}) {
   try {
-    // keep it single-line for Vercel
-    console.log(
-      JSON.stringify({
-        tag: 'nextauth',
-        event,
-        ...data,
-      })
-    );
+    console.log(JSON.stringify({ tag: 'nextauth', event, ...data }));
   } catch {
-    // noop
+    // no-op
   }
 }
 
-// ---- token refreshers (typed)
+// ---------- token refreshers ----------
 async function refreshGoogleToken(token: JWT): Promise<JWT> {
   const refreshToken = token.google?.refreshToken;
   if (!refreshToken) return token;
@@ -160,7 +151,7 @@ async function hydrateFromDatabase(userId: string | undefined, token: JWT): Prom
 export const authOptions: NextAuthOptions = {
   adapter: PrismaAdapter(prisma),
   session: { strategy: 'jwt' },
-  debug: true, // also lets NextAuth print its own debug lines
+  debug: true,
 
   providers: [
     Google({
@@ -179,7 +170,7 @@ export const authOptions: NextAuthOptions = {
           prompt: 'consent',
         },
       },
-    }) as OAuthConfig<unknown>,
+    }),
     Spotify({
       clientId: process.env.AUTH_SPOTIFY_ID ?? '',
       clientSecret: process.env.AUTH_SPOTIFY_SECRET ?? '',
@@ -189,7 +180,7 @@ export const authOptions: NextAuthOptions = {
           scope: ['playlist-modify-public', 'playlist-modify-private', 'user-read-email'].join(' '),
         },
       },
-    }) as OAuthConfig<unknown>,
+    }),
   ],
 
   callbacks: {
@@ -200,7 +191,6 @@ export const authOptions: NextAuthOptions = {
         hasSpotify: Boolean(token.spotify?.accessToken),
       });
 
-      // Capture provider tokens on first sign-in / link
       if (account?.provider === 'google') {
         token.google = {
           accessToken: account.access_token ?? '',
@@ -209,6 +199,7 @@ export const authOptions: NextAuthOptions = {
             (account.expires_at ? account.expires_at * 1000 : Date.now() + 3600 * 1000) - 60 * 1000,
         };
       }
+
       if (account?.provider === 'spotify') {
         token.spotify = {
           accessToken: account.access_token ?? '',
@@ -218,13 +209,11 @@ export const authOptions: NextAuthOptions = {
         };
       }
 
-      // If running after a cold start, hydrate missing tokens from DB
       const stableUserId = user?.id ?? token.sub;
       if ((!token.google?.accessToken || !token.spotify?.accessToken) && stableUserId) {
         token = await hydrateFromDatabase(stableUserId, token);
       }
 
-      // Refresh expired tokens
       if (token.google?.accessToken && Date.now() >= (token.google.expiresAt ?? 0)) {
         token = await refreshGoogleToken(token);
       }
@@ -256,7 +245,6 @@ export const authOptions: NextAuthOptions = {
     },
 
     async redirect({ url, baseUrl }) {
-      // Let NextAuth handle relative URLs. Log it for visibility.
       logKV('callback_redirect', { url, baseUrl });
       return url.startsWith(baseUrl) ? url : baseUrl;
     },
@@ -264,7 +252,10 @@ export const authOptions: NextAuthOptions = {
 
   events: {
     async signIn(message) {
-      logKV('event_signIn', { userId: (message.user as User | undefined)?.id ?? null, accountProvider: message.account?.provider ?? null });
+      logKV('event_signIn', {
+        userId: (message.user as User | undefined)?.id ?? null,
+        provider: message.account?.provider ?? null,
+      });
     },
     async linkAccount(message) {
       logKV('event_linkAccount', { provider: message.account?.provider ?? null });
@@ -274,16 +265,8 @@ export const authOptions: NextAuthOptions = {
         sessionUser: (message.session?.user as { name?: string | null })?.name ?? null,
       });
     },
-    // Typed error callback
-    async error({ error }) {
-      logKV('event_error', {
-        name: (error as Error).name,
-        message: (error as Error).message,
-      });
-    },
   },
 
-  // Extra logger (in addition to debug: true)
   logger: {
     error(code, metadata) {
       logKV('logger_error', { code, metadata });
