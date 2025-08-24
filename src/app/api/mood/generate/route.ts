@@ -19,6 +19,7 @@ import {
   addYouTubeVideos,
   pickRelevanceLanguage,
 } from '@/app/lib/helpers/youtube';
+import { normalizeUnknownError } from '@/app/lib/helpers/errorUtils';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -280,13 +281,14 @@ export async function POST(request: NextRequest) {
           });
 
           anySuccess = true;
-        } catch (err: any) {
+        } catch (error: unknown) {
           // Don't fail whole request if YouTube quota hits a wall
-          result.youtubeError = {
-            code: err?.code ?? err?.response?.status,
-            reason: err?.errors?.[0]?.reason ?? err?.response?.data?.error?.errors?.[0]?.reason,
-            message: err?.message ?? 'youtube error',
-          };
+          const n = normalizeUnknownError(error, 'youtube error');
+            result.youtubeError = {
+              code: n.code,
+              reason: n.reason,
+              message: n.message,
+  };
         }
       }
     }

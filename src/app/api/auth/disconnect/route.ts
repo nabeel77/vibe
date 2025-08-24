@@ -26,6 +26,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ ok: true });
   } catch (e) {
+    if (e) {}
     return NextResponse.json({ error: 'failed_to_disconnect' }, { status: 500 });
   }
 }

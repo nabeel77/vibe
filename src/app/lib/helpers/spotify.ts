@@ -379,7 +379,19 @@ async function fetchPlaylistTracksWithText(
   playlistId: string,
   market: string
 ): Promise<Array<{ uri: string; textForLanguageHeuristics: string }>> {
+  type TracksPage = {
+    items?: Array<{
+      track?: {
+        uri?: string | null;
+        name?: string | null;
+        artists?: Array<{ name?: string | null }>;
+      };
+    }>;
+    next?: string | null;
+  };
+
   const aggregated: Array<{ uri: string; textForLanguageHeuristics: string }> = [];
+
   let nextUrl: string | null = `${SPOTIFY_API_BASE}/playlists/${encodeURIComponent(
     playlistId
   )}/tracks?market=${encodeURIComponent(market)}&limit=100&offset=0&fields=${encodeURIComponent(
@@ -390,10 +402,7 @@ async function fetchPlaylistTracksWithText(
     const response = await fetchWithRateLimitRetrying(nextUrl, { headers, cache: 'no-store' });
     if (!response.ok) break;
 
-    const responseBody = await readJsonSafely<{
-      items?: Array<{ track?: { uri?: string | null; name?: string | null; artists?: Array<{ name?: string | null }> } }>;
-      next?: string | null;
-    }>(response);
+    const responseBody = await readJsonSafely<TracksPage>(response);
 
     for (const item of responseBody?.items ?? []) {
       const trackUri = item?.track?.uri ?? '';
@@ -411,7 +420,7 @@ async function fetchPlaylistTracksWithText(
       }
     }
 
-    nextUrl = (responseBody as any)?.next ?? null;
+    nextUrl = responseBody?.next ?? null;
   }
 
   return aggregated;

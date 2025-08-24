@@ -2,11 +2,11 @@ import { Mood } from "../mood";
 
 export type CleanInput = {
   languages: {
-    original: string[];    // cleaned as typed by the user (names/codes)
-    codes: string[];       // normalized language codes like 'en', 'pt-BR' (subset)
-    terms: string[];       // search-bias terms (names/codes), deduped
+    original: string[];   
+    codes: string[];     
+    terms: string[];      
   };
-  regionCode?: string;     // ISO-3166 alpha-2 (uppercased) if valid
+  regionCode?: string;   
 };
 
 /** allow letters, numbers, spaces, hyphens, apostrophes; trim & clamp length */
@@ -32,47 +32,59 @@ const toRegionCode = (s: string): string | undefined => {
   return m ? s.toUpperCase() : undefined;
 };
 
+/** Narrow `unknown` into an object record for safe property access */
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
 export function sanitizeInput(
   raw: unknown
 ): { mood?: string; clean: CleanInput; errors: string[] } {
   const errors: string[] = [];
 
-  const mood =
-    raw && typeof (raw as any).mood === 'string' ? cleanToken((raw as any).mood) : undefined;
+  const input: Record<string, unknown> = isObjectRecord(raw) ? raw : {};
+
+  // mood
+  const moodRaw = input['mood'];
+  const mood = typeof moodRaw === 'string' ? cleanToken(moodRaw) : undefined;
   if (!mood) errors.push('mood required');
 
-  const langIn = Array.isArray((raw as any)?.languages)
-    ? ((raw as any).languages as unknown[]).filter((x) => typeof x === 'string')
+  // languages
+  const languagesRaw = input['languages'];
+  const languageArray = Array.isArray(languagesRaw)
+    ? languagesRaw.filter((x): x is string => typeof x === 'string')
     : [];
 
-  const cleanedLangs = langIn.map((s) => cleanToken(s)).filter(Boolean).slice(0, 8);
+  const cleanedLangs = languageArray.map((s) => cleanToken(s)).filter(Boolean).slice(0, 8);
 
-  const seen = new Set<string>();
+  const seenLowercase = new Set<string>();
   const original: string[] = [];
-  for (const t of cleanedLangs) {
-    const k = t.toLowerCase();
-    if (!seen.has(k)) {
-      seen.add(k);
-      original.push(t);
+  for (const token of cleanedLangs) {
+    const key = token.toLowerCase();
+    if (!seenLowercase.has(key)) {
+      seenLowercase.add(key);
+      original.push(token);
     }
   }
 
   const codesSet = new Set<string>();
   const termsSet = new Set<string>();
-  for (const t of original) {
-    if (isLangTag(t)) {
-      const normalized = normalizeLangTag(t);
+  for (const token of original) {
+    if (isLangTag(token)) {
+      const normalized = normalizeLangTag(token);
       codesSet.add(normalized);
-      termsSet.add(normalized); 
+      termsSet.add(normalized);
     } else {
-      termsSet.add(t);
+      termsSet.add(token);
     }
   }
 
+  // regionCode (optional)
+  const regionCodeRaw = input['regionCode'];
   let regionCode: string | undefined;
-  if (typeof (raw as any)?.regionCode === 'string') {
-    const cand = cleanToken((raw as any).regionCode);
-    const code = toRegionCode(cand);
+  if (typeof regionCodeRaw === 'string') {
+    const candidate = cleanToken(regionCodeRaw);
+    const code = toRegionCode(candidate);
     if (code) regionCode = code;
     // If not a 2-letter code, ignore for API param (still can be used as a search term on YouTube if desired)
   }
@@ -108,8 +120,8 @@ function formatUtcTimestamp(d = new Date()) {
 function dedupePreserveCase(values: string[]): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const raw of values) {
-    const v = raw.trim();
+  for (const rawValue of values) {
+    const v = rawValue.trim();
     if (!v) continue;
     const key = v.toLowerCase();
     if (!seen.has(key)) {
@@ -121,7 +133,7 @@ function dedupePreserveCase(values: string[]): string[] {
 }
 
 /** Build a short, human-friendly languages string for titles. */
-export const  buildLanguagesTitlePart = (opts: { languageTerms?: string[]; languageCodes?: string[]; max?: number }) => {
+export const buildLanguagesTitlePart = (opts: { languageTerms?: string[]; languageCodes?: string[]; max?: number }) => {
   const max = opts.max ?? 4;
 
   // Prefer human terms (e.g., "Russian", "Deutsch"); fall back to codes ("ru", "de")
@@ -132,7 +144,7 @@ export const  buildLanguagesTitlePart = (opts: { languageTerms?: string[]; langu
   if (!chosen.length) return ''; // omit when none
   const list = chosen.slice(0, max).join(', ');
   return ` • languages=${list}`;
-}
+};
 
 export const buildPlaylistTitle = (opts: { mood: Mood; languageTerms?: string[]; languageCodes?: string[] }) => {
   const timestamp = formatUtcTimestamp();
@@ -144,10 +156,10 @@ export const buildPlaylistTitle = (opts: { mood: Mood; languageTerms?: string[];
   // Example:
   // Vibe • mood=happy • languages=Russian, German • 2025-08-24 17:42:11 UTC
   return `Vibe • mood=${opts.mood}${langsPart} • ${timestamp}`;
-}
+};
 
 export const buildPlaylistDescription = (opts: { mood: Mood; languageTerms?: string[]; languageCodes?: string[] }) => {
   const langs = dedupePreserveCase((opts.languageTerms ?? []).concat(opts.languageCodes ?? []));
   const langsString = langs.length ? langs.join(', ') : '-';
   return `Generated by Vibe • mood=${opts.mood} • languages=${langsString}`;
-}
+};

@@ -30,11 +30,11 @@ function sortExpressionsMap(
 }
 
 function smoothEMA(
-  prev: Record<FaceExpression, number> | null,
+  previous: Record<FaceExpression, number> | null,
   current: faceapi.FaceExpressions | undefined,
   alpha = 0.5
 ): Record<FaceExpression, number> | null {
-  if (!current) return prev;
+  if (!current) return previous;
   const next: Record<FaceExpression, number> = {
     neutral: current.neutral ?? 0,
     happy: current.happy ?? 0,
@@ -44,9 +44,9 @@ function smoothEMA(
     disgusted: current.disgusted ?? 0,
     surprised: current.surprised ?? 0,
   };
-  if (!prev) return next;
+  if (!previous) return next;
   (Object.keys(next) as FaceExpression[]).forEach((k) => {
-    next[k] = alpha * next[k] + (1 - alpha) * prev[k];
+    next[k] = alpha * next[k] + (1 - alpha) * previous[k];
   });
   return next;
 }
@@ -135,6 +135,12 @@ const FaceEmotionCam: React.FC<Props> = ({ onStableMood }) => {
   const lastTopRef = useRef<FaceExpression | null>(null);
   const lastTopSinceRef = useRef<number>(0);
 
+  // keep a stable reference to the callback; avoids adding it to deps
+  const onStableMoodRef = useRef<((m: Mood | null) => void) | undefined>(undefined);
+  useEffect(() => {
+    onStableMoodRef.current = onStableMood;
+  }, [onStableMood]);
+
   const resizeCanvasToContainer = () => {
     const container = containerRef.current;
     const canvas = canvasRef.current;
@@ -159,8 +165,19 @@ const FaceEmotionCam: React.FC<Props> = ({ onStableMood }) => {
   useEffect(() => {
     runningRef.current = true;
 
-    const ro = new ResizeObserver(() => resizeCanvasToContainer());
-    if (containerRef.current) ro.observe(containerRef.current);
+    // snapshot the current nodes so cleanup doesn't read changed refs
+    const containerEl = containerRef.current;
+    const videoEl = videoRef.current;
+    const canvasEl = canvasRef.current;
+
+    // If nodes are missing, nothing to do
+    if (!containerEl || !videoEl || !canvasEl) return;
+
+    const resizeObserver = new ResizeObserver(() => resizeCanvasToContainer());
+    resizeObserver.observe(containerEl);
+
+    let localStream: MediaStream | null = null;
+    let cancelled = false;
 
     async function loadModels() {
       await Promise.all([
@@ -173,30 +190,38 @@ const FaceEmotionCam: React.FC<Props> = ({ onStableMood }) => {
       try {
         await loadModels();
 
-        const stream = await navigator.mediaDevices.getUserMedia({
+        // NARROW the possibly-null refs for the entire function
+        if (!videoEl || !canvasEl) {
+          setError('Camera elements not mounted');
+          return;
+        }
+        const videoElement: HTMLVideoElement = videoEl;
+        const canvasElement: HTMLCanvasElement = canvasEl;
+
+        // Camera
+        localStream = await navigator.mediaDevices.getUserMedia({
           video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
           audio: false,
         });
 
-        const video = videoRef.current;
-        if (!video) return;
-
-        video.srcObject = stream;
+        videoElement.srcObject = localStream;
 
         await new Promise<void>((resolve) => {
           const onLoaded = () => resolve();
-          video.addEventListener('loadedmetadata', onLoaded, { once: true });
+          videoElement.addEventListener('loadedmetadata', onLoaded, { once: true });
         });
 
+        if (cancelled) return;
+
         resizeCanvasToContainer();
-        await video.play();
+        await videoElement.play();
         setReady(true);
 
-        // Warm up
+        // Warm up one pass
         tf.engine().startScope();
         await faceapi
           .detectSingleFace(
-            video,
+            videoElement,
             new faceapi.TinyFaceDetectorOptions({
               inputSize: inputSizeRef.current,
               scoreThreshold: 0.5,
@@ -205,18 +230,16 @@ const FaceEmotionCam: React.FC<Props> = ({ onStableMood }) => {
           .withFaceExpressions();
         tf.engine().endScope();
 
-        let lastTs = performance.now();
+        let lastTimestamp = performance.now();
 
         const loop = async () => {
-          if (!runningRef.current || !videoRef.current || !canvasRef.current) return;
+          if (!runningRef.current) return;
 
-          const v = videoRef.current;
-          const canvas = canvasRef.current;
+          const videoW = videoElement.videoWidth || 0;
+          const videoH = videoElement.videoHeight || 0;
+          const canvasW = canvasElement.clientWidth;
+          const canvasH = canvasElement.clientHeight;
           const ctx = ctxRef.current;
-          const videoW = v.videoWidth || 0;
-          const videoH = v.videoHeight || 0;
-          const canvasW = canvas.clientWidth;
-          const canvasH = canvas.clientHeight;
 
           if (!videoW || !videoH || !ctx) {
             rafRef.current = requestAnimationFrame(loop);
@@ -224,9 +247,9 @@ const FaceEmotionCam: React.FC<Props> = ({ onStableMood }) => {
           }
 
           tf.engine().startScope();
-          const det = await faceapi
+          const detection = await faceapi
             .detectSingleFace(
-              v,
+              videoElement,
               new faceapi.TinyFaceDetectorOptions({
                 inputSize: inputSizeRef.current,
                 scoreThreshold: 0.5,
@@ -237,8 +260,8 @@ const FaceEmotionCam: React.FC<Props> = ({ onStableMood }) => {
 
           ctx.clearRect(0, 0, canvasW, canvasH);
 
-          if (det?.detection) {
-            const { x, y, width, height } = det.detection.box;
+          if (detection?.detection) {
+            const { x, y, width, height } = detection.detection.box;
 
             const mapped = mapBoxToDisplay(
               { x, y, width, height },
@@ -253,7 +276,7 @@ const FaceEmotionCam: React.FC<Props> = ({ onStableMood }) => {
             ctx.strokeStyle = '#00FF88';
             ctx.strokeRect(mapped.x, mapped.y, mapped.width, mapped.height);
 
-            emaRef.current = smoothEMA(emaRef.current, det.expressions, 0.5);
+            emaRef.current = smoothEMA(emaRef.current, detection.expressions, 0.5);
             const currentSorted = sortExpressionsMap(emaRef.current);
             const top = currentSorted[0];
             if (top) {
@@ -263,9 +286,7 @@ const FaceEmotionCam: React.FC<Props> = ({ onStableMood }) => {
               const now = performance.now();
               if (lastTopRef.current === top.emotion) {
                 if (now - lastTopSinceRef.current > 800 && top.probability >= 0.6) {
-                  (onStableMood as ((m: Mood | null) => void) | undefined)?.(
-                    (top.emotion as unknown) as Mood
-                  );
+                  onStableMoodRef.current?.(top.emotion as Mood);
                 }
               } else {
                 lastTopRef.current = top.emotion;
@@ -276,9 +297,10 @@ const FaceEmotionCam: React.FC<Props> = ({ onStableMood }) => {
             emaRef.current = smoothEMA(emaRef.current, undefined, 0.5);
           }
 
+          // Adaptive input size
           const now = performance.now();
-          const dt = now - lastTs;
-          lastTs = now;
+          const dt = now - lastTimestamp;
+          lastTimestamp = now;
           const fps = 1000 / Math.max(1, dt);
           if (fps < 12 && inputSizeRef.current > 160) inputSizeRef.current -= 32;
           else if (fps > 24 && inputSizeRef.current < 320) inputSizeRef.current += 32;
@@ -288,21 +310,32 @@ const FaceEmotionCam: React.FC<Props> = ({ onStableMood }) => {
 
         rafRef.current = requestAnimationFrame(loop);
       } catch (e) {
-        setError(e instanceof Error ? e.message : 'Unknown error');
+        if (!cancelled) {
+          setError(e instanceof Error ? e.message : 'Unknown error');
+        }
       }
     }
 
-    const cleanupPromise = init();
+    void init();
 
     return () => {
+      cancelled = true;
       runningRef.current = false;
+
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
-      const tracks = (videoRef.current?.srcObject as MediaStream | null)?.getTracks();
-      tracks?.forEach((t) => t.stop());
-      void cleanupPromise;
-      ro.disconnect();
+
+      // Stop the exact stream we started
+      localStream?.getTracks().forEach((t) => t.stop());
+
+      // Disconnect the observer from the specific element we observed
+      try {
+        resizeObserver.unobserve(containerEl);
+      } catch {
+        // no-op
+      }
+      resizeObserver.disconnect();
     };
-  }, [onStableMood]);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div ref={containerRef} className="w-full h-full relative overflow-hidden rounded-xl">

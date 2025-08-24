@@ -5,7 +5,6 @@ import { useSession } from 'next-auth/react';
 import type { Mood } from '@/app/lib/mood';
 import AuthButtons from './AuthButtons';
 import LanguageMultiSelect from './LanguageMultiSelect';
-import CountrySelectInput from './CountrySelectInput';
 
 type Props = { currentMood: Mood | null };
 
@@ -35,11 +34,11 @@ function toApiPayloadLanguages(langs: string[]): string[] {
   return out.slice(0, 8);
 }
 
-function toApiPayloadRegion(region: string): string | undefined {
-  const v = region.trim();
-  if (!v) return undefined;
-  return v.slice(0, 40);
-}
+// function toApiPayloadRegion(region: string): string | undefined {
+//   const v = region.trim();
+//   if (!v) return undefined;
+//   return v.slice(0, 40);
+// }
 
 // Map backend error codes to friendly copy
 function friendlyCopyForCode(code?: string): { title: string; hint?: string } {
@@ -129,7 +128,6 @@ const MoodPlaylistsPanel = ({ currentMood }: Props) => {
   const [showErrorDetails, setShowErrorDetails] = useState(false);
 
   const [languages, setLanguages] = useState<string[]>([]);
-  const [country, setCountry] = useState<string>('');
 
   // Spotify Premium detection (null = unknown, true/false = known)
   const [spotifyPremium, setSpotifyPremium] = useState<boolean | null>(null);
@@ -181,9 +179,8 @@ const MoodPlaylistsPanel = ({ currentMood }: Props) => {
     try {
       const payload = {
         mood,
-        languages: toApiPayloadLanguages(languages),
-        regionCode: toApiPayloadRegion(country),
-      };
+        languages: toApiPayloadLanguages(languages)     
+     };
 
       const res = await fetch('/api/mood/generate', {
         method: 'POST',
@@ -241,6 +238,7 @@ const MoodPlaylistsPanel = ({ currentMood }: Props) => {
       cooldownUntilRef.current = now + 2 * 60 * 1000; // 2 min 
       void generate(currentMood);
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [auto, currentMood, canGenerate]);
 
   const renderYouTubeCard = (id: string, url?: string) => (

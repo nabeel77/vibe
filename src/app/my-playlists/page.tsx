@@ -13,10 +13,26 @@ export default async function PlaylistsPage() {
     );
   }
 
+  // No createdAt in the schema, so sort by dateKey (YYYY-MM-DD) then id as a tiebreaker
   const playlists = await prisma.playlist.findMany({
     where: { userId: session.userId },
-    orderBy: { createdAt: 'desc' },
+    orderBy: [
+      { dateKey: 'desc' },
+      { id: 'desc' }, // Mongo ObjectId has time-ordered characteristics; good secondary sort
+    ],
     take: 200,
+    select: {
+      id: true,
+      provider: true,
+      providerPlaylistId: true,
+      url: true,
+      mood: true,
+      title: true,
+      dateKey: true,
+      itemCount: true,
+      reused: true,
+      contextKey: true,
+    },
   });
 
   return (
@@ -28,26 +44,33 @@ export default async function PlaylistsPage() {
         </div>
 
         <div className="mt-6 grid gap-4 sm:grid-cols-2">
-          {playlists.map((p) => (
-            <a
-              key={p.id}
-              href={p.url}
-              target="_blank"
-              rel="noreferrer"
-              className="rounded-xl border border-white/15 bg-white/10 backdrop-blur p-4 hover:bg-white/20 transition"
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-sm rounded-full px-2 py-0.5 bg-white/20">
-                  {p.provider}
-                </span>
-                <span className="text-xs text-white/70">{new Date(p.createdAt).toLocaleString()}</span>
-              </div>
-              <h2 className="mt-2 font-semibold">{p.title}</h2>
-              <p className="text-white/80 text-sm mt-1">
-                mood: <span className="font-mono">{p.mood}</span> · items: {p.itemCount} {p.reused ? '(reused)' : ''}
-              </p>
-            </a>
-          ))}
+          {playlists.map((p) => {
+            // dateKey is "YYYY-MM-DD" (UTC). Convert to a display date.
+            const displayDate = new Date(`${p.dateKey}T00:00:00Z`).toLocaleDateString();
+
+            return (
+              <a
+                key={p.id}
+                href={p.url}
+                target="_blank"
+                rel="noreferrer"
+                className="rounded-xl border border-white/15 bg-white/10 backdrop-blur p-4 hover:bg-white/20 transition"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-sm rounded-full px-2 py-0.5 bg-white/20">
+                    {p.provider}
+                  </span>
+                  <span className="text-xs text-white/70">{displayDate}</span>
+                </div>
+
+                <h2 className="mt-2 font-semibold">{p.title}</h2>
+
+                <p className="text-white/80 text-sm mt-1">
+                  mood: <span className="font-mono">{p.mood}</span> · items: {p.itemCount} {p.reused ? '(reused)' : ''}
+                </p>
+              </a>
+            );
+          })}
 
           {playlists.length === 0 && (
             <p className="text-white/80">No playlists yet. Generate one from your mood!</p>

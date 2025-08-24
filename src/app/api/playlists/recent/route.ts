@@ -1,9 +1,9 @@
 // src/app/api/playlists/recent/route.ts
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getToken } from 'next-auth/jwt';
 import { prisma } from '@/app/lib/prisma';
 
-export async function GET(req: Request) {
+export async function GET(req: NextRequest) {
   const jwt = await getToken({ req, secret: process.env.NEXTAUTH_SECRET });
   if (!jwt?.sub) return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
 
