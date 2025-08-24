@@ -1,189 +1,166 @@
-import NextAuth, { type NextAuthOptions } from 'next-auth';
+// src/app/api/auth/[...nextauth]/route.ts
+import NextAuth, { type NextAuthOptions, type Session, type User } from 'next-auth';
 import Google from 'next-auth/providers/google';
 import Spotify from 'next-auth/providers/spotify';
+import type { JWT } from 'next-auth/jwt';
+import type { OAuthConfig } from 'next-auth/providers';
 import { PrismaAdapter } from '@next-auth/prisma-adapter';
 import { prisma } from '@/app/lib/prisma';
-import type { JWT } from 'next-auth/jwt';
 import { getBestAccount } from '@/app/lib/helpers/accounts';
 
-/* ---------------------------------------------
- * UTIL: Safe logging (mask secrets/tokens)
- * -------------------------------------------*/
-function redact(value?: string | null, keepStart = 6, keepEnd = 4): string {
-  if (!value) return '';
-  const s = String(value);
-  if (s.length <= keepStart + keepEnd) return `${s.slice(0, 2)}…`;
-  return `${s.slice(0, keepStart)}…${s.slice(-keepEnd)}`;
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
+
+// ---- tiny structured logger
+function logKV(event: string, data: Record<string, unknown> = {}) {
+  try {
+    // keep it single-line for Vercel
+    console.log(
+      JSON.stringify({
+        tag: 'nextauth',
+        event,
+        ...data,
+      })
+    );
+  } catch {
+    // noop
+  }
 }
-function logKV(title: string, data: Record<string, unknown>) {
-  console.log(`[nextauth] ${title}: ${JSON.stringify(data)}`);
-}
 
-const CALLBACK_GOOGLE = `${process.env.NEXTAUTH_URL ?? 'MISSING'}/api/auth/callback/google`;
-const CALLBACK_SPOTIFY = `${process.env.NEXTAUTH_URL ?? 'MISSING'}/api/auth/callback/spotify`;
-
-// Log important env & callback URIs once on module load
-logKV('env', {
-  NEXTAUTH_URL: process.env.NEXTAUTH_URL ?? 'MISSING',
-  AUTH_GOOGLE_ID: redact(process.env.AUTH_GOOGLE_ID),
-  AUTH_SPOTIFY_ID: redact(process.env.AUTH_SPOTIFY_ID),
-  callback_google: CALLBACK_GOOGLE,
-  callback_spotify: CALLBACK_SPOTIFY,
-});
-
-/* ---------------------------------------------
- * TOKEN REFRESH HELPERS (with logs)
- * -------------------------------------------*/
-const refreshGoogleToken = async (token: JWT): Promise<JWT> => {
+// ---- token refreshers (typed)
+async function refreshGoogleToken(token: JWT): Promise<JWT> {
   const refreshToken = token.google?.refreshToken;
   if (!refreshToken) return token;
 
-  const params = new URLSearchParams({
-    client_id: process.env.AUTH_GOOGLE_ID ?? '',
-    client_secret: process.env.AUTH_GOOGLE_SECRET ?? '',
-    grant_type: 'refresh_token',
-    refresh_token: refreshToken,
-  });
+  try {
+    const params = new URLSearchParams({
+      client_id: process.env.AUTH_GOOGLE_ID ?? '',
+      client_secret: process.env.AUTH_GOOGLE_SECRET ?? '',
+      grant_type: 'refresh_token',
+      refresh_token: refreshToken,
+    });
 
-  const response = await fetch('https://oauth2.googleapis.com/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: params.toString(),
-  });
+    const resp = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: params.toString(),
+    });
 
-  if (!response.ok) {
-    const body = await response.text().catch(() => '');
-    logKV('google_refresh_failed', { status: response.status, body });
+    if (!resp.ok) {
+      logKV('google_refresh_failed', { status: resp.status });
+      return token;
+    }
+
+    const json = (await resp.json()) as {
+      access_token: string;
+      expires_in: number;
+      refresh_token?: string;
+    };
+
+    token.google = {
+      accessToken: json.access_token,
+      refreshToken: json.refresh_token ?? refreshToken,
+      expiresAt: Date.now() + (json.expires_in - 60) * 1000,
+    };
+    logKV('google_refreshed');
+    return token;
+  } catch (err) {
+    logKV('google_refresh_throw', { message: (err as Error).message });
     return token;
   }
+}
 
-  const data: { access_token: string; expires_in: number; refresh_token?: string } =
-    await response.json();
-
-  logKV('google_refreshed', {
-    expires_in: data.expires_in,
-    access_token: redact(data.access_token),
-    refresh_token: data.refresh_token ? redact(data.refresh_token) : 'unchanged',
-  });
-
-  token.google = {
-    accessToken: data.access_token,
-    refreshToken: data.refresh_token ?? refreshToken,
-    expiresAt: Date.now() + (data.expires_in - 60) * 1000,
-  };
-  return token;
-};
-
-const refreshSpotifyToken = async (token: JWT): Promise<JWT> => {
+async function refreshSpotifyToken(token: JWT): Promise<JWT> {
   const refreshToken = token.spotify?.refreshToken;
   if (!refreshToken) return token;
 
-  const body = new URLSearchParams({
-    grant_type: 'refresh_token',
-    refresh_token: refreshToken,
-  });
-  const basic = Buffer.from(
-    `${process.env.AUTH_SPOTIFY_ID ?? ''}:${process.env.AUTH_SPOTIFY_SECRET ?? ''}`
-  ).toString('base64');
+  try {
+    const body = new URLSearchParams({
+      grant_type: 'refresh_token',
+      refresh_token: refreshToken,
+    });
 
-  const response = await fetch('https://accounts.spotify.com/api/token', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-      Authorization: `Basic ${basic}`,
-    },
-    body: body.toString(),
-  });
+    const basic = Buffer.from(
+      `${process.env.AUTH_SPOTIFY_ID ?? ''}:${process.env.AUTH_SPOTIFY_SECRET ?? ''}`
+    ).toString('base64');
 
-  if (!response.ok) {
-    const bodyTxt = await response.text().catch(() => '');
-    logKV('spotify_refresh_failed', { status: response.status, body: bodyTxt });
+    const resp = await fetch('https://accounts.spotify.com/api/token', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Authorization: `Basic ${basic}`,
+      },
+      body: body.toString(),
+    });
+
+    if (!resp.ok) {
+      logKV('spotify_refresh_failed', { status: resp.status });
+      return token;
+    }
+
+    const json = (await resp.json()) as {
+      access_token: string;
+      expires_in: number;
+      refresh_token?: string;
+    };
+
+    token.spotify = {
+      accessToken: json.access_token,
+      refreshToken: json.refresh_token ?? refreshToken,
+      expiresAt: Date.now() + (json.expires_in - 60) * 1000,
+    };
+    logKV('spotify_refreshed');
+    return token;
+  } catch (err) {
+    logKV('spotify_refresh_throw', { message: (err as Error).message });
     return token;
   }
+}
 
-  const data: { access_token: string; expires_in: number; refresh_token?: string } =
-    await response.json();
-
-  logKV('spotify_refreshed', {
-    expires_in: data.expires_in,
-    access_token: redact(data.access_token),
-    refresh_token: data.refresh_token ? redact(data.refresh_token) : 'unchanged',
-  });
-
-  token.spotify = {
-    accessToken: data.access_token,
-    refreshToken: data.refresh_token ?? refreshToken,
-    expiresAt: Date.now() + (data.expires_in - 60) * 1000,
-  };
-  return token;
-};
-
-/* ---------------------------------------------
- * DB REHYDRATION (with logs)
- * -------------------------------------------*/
-const hydrateFromDatabase = async (userId: string | undefined, token: JWT): Promise<JWT> => {
+async function hydrateFromDatabase(userId: string | undefined, token: JWT): Promise<JWT> {
   if (!userId) return token;
 
-  const [googleAccount, spotifyAccount] = await Promise.all([
-    getBestAccount(userId, 'google'),
-    getBestAccount(userId, 'spotify'),
-  ]);
+  try {
+    const [googleAccount, spotifyAccount] = await Promise.all([
+      getBestAccount(userId, 'google'),
+      getBestAccount(userId, 'spotify'),
+    ]);
 
-  if (googleAccount && !token.google?.accessToken) {
-    logKV('rehydrate_google_from_db', {
-      userId,
-      has_access_token: Boolean(googleAccount.access_token),
-      has_refresh_token: Boolean(googleAccount.refresh_token),
-      expires_at: googleAccount.expires_at ?? null,
-    });
-    token.google = {
-      accessToken: googleAccount.access_token ?? '',
-      refreshToken: googleAccount.refresh_token ?? token.google?.refreshToken,
-      expiresAt: googleAccount.expires_at
-        ? googleAccount.expires_at * 1000
-        : Date.now() + 30 * 60 * 1000,
-    };
-  }
+    if (googleAccount && !token.google?.accessToken) {
+      token.google = {
+        accessToken: googleAccount.access_token ?? '',
+        refreshToken: googleAccount.refresh_token ?? token.google?.refreshToken,
+        expiresAt: googleAccount.expires_at
+          ? googleAccount.expires_at * 1000
+          : Date.now() + 30 * 60 * 1000,
+      };
+    }
 
-  if (spotifyAccount && !token.spotify?.accessToken) {
-    logKV('rehydrate_spotify_from_db', {
-      userId,
-      has_access_token: Boolean(spotifyAccount.access_token),
-      has_refresh_token: Boolean(spotifyAccount.refresh_token),
-      expires_at: spotifyAccount.expires_at ?? null,
+    if (spotifyAccount && !token.spotify?.accessToken) {
+      token.spotify = {
+        accessToken: spotifyAccount.access_token ?? '',
+        refreshToken: spotifyAccount.refresh_token ?? token.spotify?.refreshToken,
+        expiresAt: spotifyAccount.expires_at
+          ? spotifyAccount.expires_at * 1000
+          : Date.now() + 30 * 60 * 1000,
+      };
+    }
+
+    logKV('hydrated_from_db', {
+      hasGoogle: Boolean(token.google?.accessToken),
+      hasSpotify: Boolean(token.spotify?.accessToken),
     });
-    token.spotify = {
-      accessToken: spotifyAccount.access_token ?? '',
-      refreshToken: spotifyAccount.refresh_token ?? token.spotify?.refreshToken,
-      expiresAt: spotifyAccount.expires_at
-        ? spotifyAccount.expires_at * 1000
-        : Date.now() + 30 * 60 * 1000,
-    };
+  } catch (err) {
+    logKV('hydrate_from_db_error', { message: (err as Error).message });
   }
 
   return token;
-};
+}
 
-/* ---------------------------------------------
- * NEXTAUTH OPTIONS (with verbose logs)
- * -------------------------------------------*/
 export const authOptions: NextAuthOptions = {
   adapter: PrismaAdapter(prisma),
   session: { strategy: 'jwt' },
-  debug: true, // more internal logs
-
-  // Capture internal logs from NextAuth (errors flow here)
-  logger: {
-    error(code, metadata) {
-      logKV('nextauth_error', { code, metadata });
-    },
-    warn(code) {
-      logKV('nextauth_warn', { code });
-    },
-    debug(code, metadata) {
-      logKV('nextauth_debug', { code, metadata });
-    },
-  },
+  debug: true, // also lets NextAuth print its own debug lines
 
   providers: [
     Google({
@@ -202,7 +179,7 @@ export const authOptions: NextAuthOptions = {
           prompt: 'consent',
         },
       },
-    }),
+    }) as OAuthConfig<unknown>,
     Spotify({
       clientId: process.env.AUTH_SPOTIFY_ID ?? '',
       clientSecret: process.env.AUTH_SPOTIFY_SECRET ?? '',
@@ -212,125 +189,110 @@ export const authOptions: NextAuthOptions = {
           scope: ['playlist-modify-public', 'playlist-modify-private', 'user-read-email'].join(' '),
         },
       },
-    }),
+    }) as OAuthConfig<unknown>,
   ],
 
   callbacks: {
-    async redirect({ url, baseUrl }) {
-      logKV('callback_redirect', { url, baseUrl });
-      if (url.startsWith(baseUrl)) return url;
-      return baseUrl;
-    },
-
     async jwt({ token, account, user }) {
-      if (account) {
-        logKV('jwt_account_in', {
-          provider: account.provider,
-          has_access_token: Boolean(account.access_token),
-          has_refresh_token: Boolean(account.refresh_token),
-          expires_at: account.expires_at ?? null,
-        });
-      }
+      logKV('jwt_in', {
+        provider: account?.provider ?? null,
+        hasGoogle: Boolean(token.google?.accessToken),
+        hasSpotify: Boolean(token.spotify?.accessToken),
+      });
 
+      // Capture provider tokens on first sign-in / link
       if (account?.provider === 'google') {
         token.google = {
           accessToken: account.access_token ?? '',
           refreshToken: account.refresh_token ?? token.google?.refreshToken,
           expiresAt:
-            (account.expires_at ? account.expires_at * 1000 : Date.now() + 3600 * 1000) -
-            60 * 1000,
+            (account.expires_at ? account.expires_at * 1000 : Date.now() + 3600 * 1000) - 60 * 1000,
         };
       }
-
       if (account?.provider === 'spotify') {
         token.spotify = {
           accessToken: account.access_token ?? '',
           refreshToken: account.refresh_token ?? token.spotify?.refreshToken,
           expiresAt:
-            (account.expires_at ? account.expires_at * 1000 : Date.now() + 3600 * 1000) -
-            60 * 1000,
+            (account.expires_at ? account.expires_at * 1000 : Date.now() + 3600 * 1000) - 60 * 1000,
         };
       }
 
+      // If running after a cold start, hydrate missing tokens from DB
       const stableUserId = user?.id ?? token.sub;
       if ((!token.google?.accessToken || !token.spotify?.accessToken) && stableUserId) {
         token = await hydrateFromDatabase(stableUserId, token);
       }
 
+      // Refresh expired tokens
       if (token.google?.accessToken && Date.now() >= (token.google.expiresAt ?? 0)) {
-        logKV('jwt_google_expired', {});
         token = await refreshGoogleToken(token);
       }
       if (token.spotify?.accessToken && Date.now() >= (token.spotify.expiresAt ?? 0)) {
-        logKV('jwt_spotify_expired', {});
         token = await refreshSpotifyToken(token);
       }
 
-      logKV('jwt_final', {
-        sub: token.sub ?? null,
-        google: token.google
-          ? {
-              accessToken: redact(token.google.accessToken),
-              refreshToken: redact(token.google.refreshToken),
-              expiresAt: token.google.expiresAt ?? null,
-            }
-          : null,
-        spotify: token.spotify
-          ? {
-              accessToken: redact(token.spotify.accessToken),
-              refreshToken: redact(token.spotify.refreshToken),
-              expiresAt: token.spotify.expiresAt ?? null,
-            }
-          : null,
+      logKV('jwt_out', {
+        hasGoogle: Boolean(token.google?.accessToken),
+        hasSpotify: Boolean(token.spotify?.accessToken),
       });
 
       return token;
     },
 
     async session({ session, token }) {
-      session.userId = token.sub ?? undefined;
-      session.googleLinked = Boolean(token.google?.accessToken);
-      session.spotifyLinked = Boolean(token.spotify?.accessToken);
+      (session as Session & { userId?: string; googleLinked?: boolean; spotifyLinked?: boolean }).userId =
+        token.sub ?? undefined;
+      (session as Session & { googleLinked?: boolean }).googleLinked = Boolean(token.google?.accessToken);
+      (session as Session & { spotifyLinked?: boolean }).spotifyLinked = Boolean(token.spotify?.accessToken);
 
       logKV('session_out', {
-        userId: session.userId ?? null,
-        googleLinked: session.googleLinked,
-        spotifyLinked: session.spotifyLinked,
+        userId: token.sub ?? null,
+        googleLinked: Boolean(token.google?.accessToken),
+        spotifyLinked: Boolean(token.spotify?.accessToken),
       });
 
       return session;
     },
+
+    async redirect({ url, baseUrl }) {
+      // Let NextAuth handle relative URLs. Log it for visibility.
+      logKV('callback_redirect', { url, baseUrl });
+      return url.startsWith(baseUrl) ? url : baseUrl;
+    },
   },
 
-  // Valid events in v4 — no "error" here
   events: {
-    async signIn({ account, isNewUser }) {
-      logKV('event_signIn', {
-        provider: account?.provider ?? null,
-        isNewUser: isNewUser ?? false,
-        has_access_token: Boolean(account?.access_token),
-        has_refresh_token: Boolean(account?.refresh_token),
-      });
+    async signIn(message) {
+      logKV('event_signIn', { userId: (message.user as User | undefined)?.id ?? null, accountProvider: message.account?.provider ?? null });
     },
-    async linkAccount({ account }) {
-      logKV('event_linkAccount', {
-        provider: account.provider,
-        has_access_token: Boolean(account.access_token),
-        has_refresh_token: Boolean(account.refresh_token),
-        expires_at: account.expires_at ?? null,
-      });
+    async linkAccount(message) {
+      logKV('event_linkAccount', { provider: message.account?.provider ?? null });
     },
-    async session({ token }) {
+    async session(message) {
       logKV('event_session', {
-        googleLinked: Boolean(token.google?.accessToken),
-        spotifyLinked: Boolean(token.spotify?.accessToken),
+        sessionUser: (message.session?.user as { name?: string | null })?.name ?? null,
       });
     },
-    async signOut({ token }) {
-      logKV('event_signOut', {
-        had_google: Boolean(token.google?.accessToken),
-        had_spotify: Boolean(token.spotify?.accessToken),
+    // Typed error callback
+    async error({ error }) {
+      logKV('event_error', {
+        name: (error as Error).name,
+        message: (error as Error).message,
       });
+    },
+  },
+
+  // Extra logger (in addition to debug: true)
+  logger: {
+    error(code, metadata) {
+      logKV('logger_error', { code, metadata });
+    },
+    warn(code) {
+      logKV('logger_warn', { code });
+    },
+    debug(code, metadata) {
+      logKV('logger_debug', { code, metadata });
     },
   },
 };
