@@ -1,33 +1,39 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import * as faceapi from 'face-api.js';
 import * as tf from '@tensorflow/tfjs';
 import type { Mood } from '@/app/lib/mood';
 
 type FaceExpression =
-  | 'neutral' | 'happy' | 'sad' | 'angry' | 'fearful' | 'disgusted' | 'surprised';
+  | 'neutral'
+  | 'happy'
+  | 'sad'
+  | 'angry'
+  | 'fearful'
+  | 'disgusted'
+  | 'surprised';
 
 type EmotionScore = { emotion: FaceExpression; probability: number };
 
 type Props = {
-  onStableMood?: (mood: Mood) => void;
-  minConfidence?: number; 
-  stableMs?: number;      
+  onStableMood?: (mood: Mood | null) => void;
 };
 
-const sortMap = (map?: Record<FaceExpression, number> | null): EmotionScore[] =>
-  !map
-    ? []
-    : (Object.keys(map) as FaceExpression[])
-        .map((k) => ({ emotion: k, probability: map[k] }))
-        .sort((a, b) => b.probability - a.probability);
+function sortExpressionsMap(
+  map?: Record<FaceExpression, number> | null
+): EmotionScore[] {
+  if (!map) return [];
+  return (Object.keys(map) as FaceExpression[])
+    .map((k) => ({ emotion: k, probability: map[k] }))
+    .sort((a, b) => b.probability - a.probability);
+}
 
-const smoothEMA = (
+function smoothEMA(
   prev: Record<FaceExpression, number> | null,
   current: faceapi.FaceExpressions | undefined,
   alpha = 0.5
-): Record<FaceExpression, number> | null => {
+): Record<FaceExpression, number> | null {
   if (!current) return prev;
   const next: Record<FaceExpression, number> = {
     neutral: current.neutral ?? 0,
@@ -43,27 +49,30 @@ const smoothEMA = (
     next[k] = alpha * next[k] + (1 - alpha) * prev[k];
   });
   return next;
-};
+}
 
-const drawLabel = (
+function drawLabel(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
   w: number,
   h: number,
   text: string
-) => {
+) {
   if (!text) return;
   ctx.save();
   ctx.font = '14px system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
-  const padX = 6;
-  const textW = ctx.measureText(text).width;
-  const labelW = Math.ceil(textW + padX * 2);
+  const paddingX = 6;
+  const metrics = ctx.measureText(text);
+  const textWidth = metrics.width;
+  const labelW = Math.ceil(textWidth + paddingX * 2);
   const labelH = 22;
 
   const lx = Math.max(0, Math.min(x, ctx.canvas.width - labelW));
   let ly = y + h + 6;
-  if (ly + labelH > ctx.canvas.height) ly = Math.max(0, y - 6 - labelH);
+  if (ly + labelH > ctx.canvas.height) {
+    ly = Math.max(0, y - 6 - labelH);
+  }
 
   const r = 10;
   ctx.beginPath();
@@ -76,46 +85,91 @@ const drawLabel = (
   ctx.fillStyle = 'rgba(0,0,0,0.6)';
   ctx.fill();
 
-  ctx.fillStyle = '#fff';
+  ctx.fillStyle = '#FFFFFF';
   ctx.textBaseline = 'middle';
-  ctx.fillText(text, lx + padX, ly + labelH / 2);
+  ctx.fillText(text, lx + paddingX, ly + labelH / 2);
   ctx.restore();
-};
+}
 
-const FaceEmotionCam = ({
-  onStableMood,
-  minConfidence = 0.8,
-  stableMs = 1200,
-}: Props) => {
+/** Map detection box (video px space) → displayed canvas space (cover + mirror). */
+function mapBoxToDisplay(
+  box: { x: number; y: number; width: number; height: number },
+  videoW: number,
+  videoH: number,
+  canvasW: number,
+  canvasH: number,
+  mirror = true
+) {
+  const scale = Math.max(canvasW / videoW, canvasH / videoH);
+  const dispVideoW = videoW * scale;
+  const dispVideoH = videoH * scale;
+  const offsetX = (canvasW - dispVideoW) / 2;
+  const offsetY = (canvasH - dispVideoH) / 2;
+
+  const w = box.width * scale;
+  const h = box.height * scale;
+  const xUnmirrored = offsetX + box.x * scale;
+  const y = offsetY + box.y * scale;
+
+  const x = mirror
+    ? offsetX + (dispVideoW - (box.x + box.width) * scale)
+    : xUnmirrored;
+
+  return { x, y, width: w, height: h };
+}
+
+const FaceEmotionCam: React.FC<Props> = ({ onStableMood }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [ready, setReady] = useState(false);
-  const [dominant, setDominant] = useState<EmotionScore | null>(null);
-  const [allEmotions, setAllEmotions] = useState<EmotionScore[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   const runningRef = useRef(true);
   const rafRef = useRef<number | null>(null);
   const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
-  const lastUIUpdateRef = useRef<number>(0);
   const emaRef = useRef<Record<FaceExpression, number> | null>(null);
   const inputSizeRef = useRef<number>(256);
 
-  const stableMoodRef = useRef<FaceExpression | null>(null);
-  const stableSinceRef = useRef<number>(0);
+  const lastTopRef = useRef<FaceExpression | null>(null);
+  const lastTopSinceRef = useRef<number>(0);
+
+  const resizeCanvasToContainer = () => {
+    const container = containerRef.current;
+    const canvas = canvasRef.current;
+    if (!container || !canvas) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const cw = Math.max(1, container.clientWidth);
+    const ch = Math.max(1, container.clientHeight);
+
+    canvas.width = Math.round(cw * dpr);
+    canvas.height = Math.round(ch * dpr);
+    canvas.style.width = `${cw}px`;
+    canvas.style.height = `${ch}px`;
+
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctxRef.current = ctx;
+    }
+  };
 
   useEffect(() => {
     runningRef.current = true;
 
-    const loadModels = async () => {
+    const ro = new ResizeObserver(() => resizeCanvasToContainer());
+    if (containerRef.current) ro.observe(containerRef.current);
+
+    async function loadModels() {
       await Promise.all([
         faceapi.nets.tinyFaceDetector.loadFromUri('/models/tiny_face_detector'),
         faceapi.nets.faceExpressionNet.loadFromUri('/models/face_expression_model'),
       ]);
-    };
+    }
 
-    const init = async () => {
+    async function init() {
       try {
         await loadModels();
 
@@ -126,105 +180,103 @@ const FaceEmotionCam = ({
 
         const video = videoRef.current;
         if (!video) return;
+
         video.srcObject = stream;
+
+        await new Promise<void>((resolve) => {
+          const onLoaded = () => resolve();
+          video.addEventListener('loadedmetadata', onLoaded, { once: true });
+        });
+
+        resizeCanvasToContainer();
         await video.play();
-
-        const canvas = canvasRef.current;
-        if (canvas && video) {
-          const dpr = window.devicePixelRatio || 1;
-          const w = video.videoWidth;
-          const h = video.videoHeight;
-          canvas.width = Math.round(w * dpr);
-          canvas.height = Math.round(h * dpr);
-          canvas.style.width = `${w}px`;
-          canvas.style.height = `${h}px`;
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-            ctxRef.current = ctx;
-          }
-        }
-
         setReady(true);
 
-        // warm up
+        // Warm up
         tf.engine().startScope();
         await faceapi
           .detectSingleFace(
             video,
-            new faceapi.TinyFaceDetectorOptions({ inputSize: inputSizeRef.current, scoreThreshold: 0.5 })
+            new faceapi.TinyFaceDetectorOptions({
+              inputSize: inputSizeRef.current,
+              scoreThreshold: 0.5,
+            })
           )
           .withFaceExpressions();
         tf.engine().endScope();
 
         let lastTs = performance.now();
-        const uiIntervalMs = 100;
 
         const loop = async () => {
-          if (!runningRef.current || !videoRef.current) return;
+          if (!runningRef.current || !videoRef.current || !canvasRef.current) return;
 
-          const now = performance.now();
+          const v = videoRef.current;
+          const canvas = canvasRef.current;
+          const ctx = ctxRef.current;
+          const videoW = v.videoWidth || 0;
+          const videoH = v.videoHeight || 0;
+          const canvasW = canvas.clientWidth;
+          const canvasH = canvas.clientHeight;
+
+          if (!videoW || !videoH || !ctx) {
+            rafRef.current = requestAnimationFrame(loop);
+            return;
+          }
 
           tf.engine().startScope();
           const det = await faceapi
             .detectSingleFace(
-              videoRef.current as HTMLVideoElement,
-              new faceapi.TinyFaceDetectorOptions({ inputSize: inputSizeRef.current, scoreThreshold: 0.5 })
+              v,
+              new faceapi.TinyFaceDetectorOptions({
+                inputSize: inputSizeRef.current,
+                scoreThreshold: 0.5,
+              })
             )
             .withFaceExpressions();
           tf.engine().endScope();
 
-          const ctx = ctxRef.current;
-          const v = videoRef.current;
-          if (ctx && v) {
-            ctx.clearRect(0, 0, v.videoWidth, v.videoHeight);
-            if (det?.detection) {
-              const { x, y, width, height } = det.detection.box;
-              const mx = v.videoWidth - (x + width); // mirror to match video
-              ctx.lineWidth = 2;
-              ctx.strokeStyle = '#00FF88';
-              ctx.strokeRect(mx, y, width, height);
+          ctx.clearRect(0, 0, canvasW, canvasH);
 
-              emaRef.current = smoothEMA(emaRef.current, det.expressions, 0.5);
-              const currentSorted = sortMap(emaRef.current);
-              const currentTop = currentSorted[0];
-              if (currentTop) {
-                const label = `${currentTop.emotion} ${Math.round(currentTop.probability * 100)}%`;
-                drawLabel(ctx, mx, y, width, height, label);
-              }
-            } else {
-              emaRef.current = smoothEMA(emaRef.current, undefined, 0.5);
-            }
-          }
+          if (det?.detection) {
+            const { x, y, width, height } = det.detection.box;
 
-          const sortedForUI = sortMap(emaRef.current);
-          if (now - lastUIUpdateRef.current >= uiIntervalMs) {
-            lastUIUpdateRef.current = now;
-            setAllEmotions(sortedForUI);
-            setDominant(sortedForUI[0] ?? null);
-          }
+            const mapped = mapBoxToDisplay(
+              { x, y, width, height },
+              videoW,
+              videoH,
+              canvasW,
+              canvasH,
+              true
+            );
 
-          // ---- stability detection (no API calls here) ----
-          const top = sortedForUI[0];
-          if (top && top.probability >= minConfidence) {
-            if (top.emotion !== stableMoodRef.current) {
-              stableMoodRef.current = top.emotion;
-              stableSinceRef.current = Date.now();
-            } else {
-              const heldMs = Date.now() - stableSinceRef.current;
-              if (heldMs >= stableMs && onStableMood) {
-                onStableMood(top.emotion as Mood);
-                // reset to avoid repeated firing for the same continuous hold
-                stableMoodRef.current = null;
-                stableSinceRef.current = 0;
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = '#00FF88';
+            ctx.strokeRect(mapped.x, mapped.y, mapped.width, mapped.height);
+
+            emaRef.current = smoothEMA(emaRef.current, det.expressions, 0.5);
+            const currentSorted = sortExpressionsMap(emaRef.current);
+            const top = currentSorted[0];
+            if (top) {
+              const label = `${top.emotion} ${Math.round(top.probability * 100)}%`;
+              drawLabel(ctx, mapped.x, mapped.y, mapped.width, mapped.height, label);
+
+              const now = performance.now();
+              if (lastTopRef.current === top.emotion) {
+                if (now - lastTopSinceRef.current > 800 && top.probability >= 0.6) {
+                  (onStableMood as ((m: Mood | null) => void) | undefined)?.(
+                    (top.emotion as unknown) as Mood
+                  );
+                }
+              } else {
+                lastTopRef.current = top.emotion;
+                lastTopSinceRef.current = now;
               }
             }
           } else {
-            stableMoodRef.current = null;
-            stableSinceRef.current = 0;
+            emaRef.current = smoothEMA(emaRef.current, undefined, 0.5);
           }
 
-          // simple FPS-based resize
+          const now = performance.now();
           const dt = now - lastTs;
           lastTs = now;
           const fps = 1000 / Math.max(1, dt);
@@ -234,24 +286,11 @@ const FaceEmotionCam = ({
           rafRef.current = requestAnimationFrame(loop);
         };
 
-        const onVis = () => {
-          if (document.hidden) {
-            if (rafRef.current) cancelAnimationFrame(rafRef.current);
-            rafRef.current = null;
-          } else if (!rafRef.current) {
-            lastUIUpdateRef.current = 0;
-            lastTs = performance.now();
-            rafRef.current = requestAnimationFrame(loop);
-          }
-        };
-        document.addEventListener('visibilitychange', onVis);
         rafRef.current = requestAnimationFrame(loop);
-
-        return () => document.removeEventListener('visibilitychange', onVis);
       } catch (e) {
         setError(e instanceof Error ? e.message : 'Unknown error');
       }
-    };
+    }
 
     const cleanupPromise = init();
 
@@ -261,46 +300,33 @@ const FaceEmotionCam = ({
       const tracks = (videoRef.current?.srcObject as MediaStream | null)?.getTracks();
       tracks?.forEach((t) => t.stop());
       void cleanupPromise;
+      ro.disconnect();
     };
-  }, [minConfidence, stableMs, onStableMood]);
+  }, [onStableMood]);
 
   return (
-    <div className="w-full max-w-[720px] mx-auto">
-      <div className="relative">
-        <video
-          ref={videoRef}
-          playsInline
-          muted
-          className="w-full rounded-xl bg-black"
-          style={{ transform: 'scaleX(-1)' }}
-        />
-        <canvas
-          ref={canvasRef}
-          className="absolute left-0 top-0 w-full h-full pointer-events-none"
-        />
-      </div>
-
-      <div className="mt-4 p-4 rounded-xl border bg-white/5 text-white">
-        {error && <p className="text-red-300 text-sm">Error: {error}</p>}
-        <p className="text-sm text-white/80">{ready ? 'Models ready' : 'Loading models…'}</p>
-        <p className="mt-2 text-lg">
-          Dominant emotion:{' '}
-          <span className="font-semibold">
-            {dominant ? `${dominant.emotion} (${(dominant.probability * 100).toFixed(0)}%)` : '—'}
-          </span>
+    <div ref={containerRef} className="w-full h-full relative overflow-hidden rounded-xl">
+      <video
+        ref={videoRef}
+        playsInline
+        muted
+        className="absolute inset-0 w-full h-full rounded-xl bg-black"
+        style={{ objectFit: 'cover', transform: 'scaleX(-1)' }}
+      />
+      <canvas
+        ref={canvasRef}
+        className="absolute inset-0 w-full h-full pointer-events-none"
+      />
+      {error && (
+        <p className="absolute bottom-2 left-2 right-2 text-red-200 text-xs md:text-sm">
+          Error: {error}
         </p>
-
-        {allEmotions.length > 0 && (
-          <ul className="mt-4 grid grid-cols-2 gap-1 text-sm">
-            {allEmotions.map((e) => (
-              <li key={e.emotion} className="flex justify-between">
-                <span>{e.emotion}</span>
-                <span>{(e.probability * 100).toFixed(1)}%</span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+      )}
+      {!error && !ready && (
+        <p className="absolute bottom-2 left-2 right-2 text-white/80 text-xs md:text-sm">
+          Loading models…
+        </p>
+      )}
     </div>
   );
 };

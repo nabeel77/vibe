@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { signOut } from 'next-auth/react';
 
 type Props = {
@@ -11,17 +12,26 @@ type Props = {
 const Header = ({ isAuthed, hasGoogle, hasSpotify }: Props) => {
   return (
     <header className="flex items-center justify-between">
-      <div className="flex items-center gap-3">
+      <Link href={isAuthed ? '/vibes' : '/'} className="flex items-center gap-3">
         <div className="h-9 w-9 rounded-xl bg-white/15 ring-1 ring-white/20 flex items-center justify-center">
           <span className="text-lg">🎧</span>
         </div>
         <h1 className="text-xl md:text-2xl font-semibold tracking-tight">
           MoodTunes
         </h1>
-      </div>
+      </Link>
 
       {isAuthed ? (
         <div className="flex items-center gap-3">
+          {/* My Playlists */}
+          <Link
+            href="/my-playlists"
+            className="rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm font-semibold hover:bg-white/20 transition"
+          >
+            My Playlists
+          </Link>
+
+          {/* Provider badges (hidden on very small screens) */}
           <div className="hidden sm:flex items-center gap-2">
             <span
               className={`px-3 py-1 rounded-full text-sm ring-1 ${
@@ -49,6 +59,6 @@ const Header = ({ isAuthed, hasGoogle, hasSpotify }: Props) => {
       ) : null}
     </header>
   );
-}
+};
 
 export default Header;

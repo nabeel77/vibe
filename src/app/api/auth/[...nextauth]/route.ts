@@ -191,7 +191,7 @@ export const authOptions: NextAuthOptions = {
     },
 
     async session({ session, token }) {
-      // Expose booleans only and keep provider tokens server side
+      session.userId = token.sub ?? undefined;
       session.googleLinked = Boolean(token.google?.accessToken);
       session.spotifyLinked = Boolean(token.spotify?.accessToken);
       return session;
