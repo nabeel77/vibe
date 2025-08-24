@@ -1,7 +1,23 @@
+// src/app/my-playlists/page.tsx
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/app/api/auth/[...nextauth]/route';
 import { prisma } from '@/app/lib/prisma';
 import Link from 'next/link';
+import { Prisma } from '@prisma/client';
+
+const playlistCardSelect = Prisma.validator<Prisma.PlaylistSelect>()({
+  id: true,
+  provider: true,
+  providerPlaylistId: true,
+  url: true,
+  mood: true,
+  title: true,
+  dateKey: true,
+  itemCount: true,
+  reused: true,
+  contextKey: true,
+});
+type PlaylistCard = Prisma.PlaylistGetPayload<{ select: typeof playlistCardSelect }>;
 
 export default async function PlaylistsPage() {
   const session = await getServerSession(authOptions);
@@ -13,26 +29,12 @@ export default async function PlaylistsPage() {
     );
   }
 
-  // No createdAt in the schema, so sort by dateKey (YYYY-MM-DD) then id as a tiebreaker
-  const playlists = await prisma.playlist.findMany({
+  // Sort by dateKey (YYYY-MM-DD) desc, then by id as a tiebreaker.
+  const playlists: PlaylistCard[] = await prisma.playlist.findMany({
     where: { userId: session.userId },
-    orderBy: [
-      { dateKey: 'desc' },
-      { id: 'desc' }, // Mongo ObjectId has time-ordered characteristics; good secondary sort
-    ],
+    orderBy: [{ dateKey: 'desc' }, { id: 'desc' }],
     take: 200,
-    select: {
-      id: true,
-      provider: true,
-      providerPlaylistId: true,
-      url: true,
-      mood: true,
-      title: true,
-      dateKey: true,
-      itemCount: true,
-      reused: true,
-      contextKey: true,
-    },
+    select: playlistCardSelect,
   });
 
   return (
@@ -45,9 +47,7 @@ export default async function PlaylistsPage() {
 
         <div className="mt-6 grid gap-4 sm:grid-cols-2">
           {playlists.map((p) => {
-            // dateKey is "YYYY-MM-DD" (UTC). Convert to a display date.
             const displayDate = new Date(`${p.dateKey}T00:00:00Z`).toLocaleDateString();
-
             return (
               <a
                 key={p.id}
@@ -66,7 +66,8 @@ export default async function PlaylistsPage() {
                 <h2 className="mt-2 font-semibold">{p.title}</h2>
 
                 <p className="text-white/80 text-sm mt-1">
-                  mood: <span className="font-mono">{p.mood}</span> · items: {p.itemCount} {p.reused ? '(reused)' : ''}
+                  mood: <span className="font-mono">{p.mood}</span> · items: {p.itemCount}{' '}
+                  {p.reused ? '(reused)' : ''}
                 </p>
               </a>
             );
