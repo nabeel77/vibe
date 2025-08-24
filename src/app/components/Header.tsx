@@ -17,7 +17,7 @@ const Header = ({ isAuthed, hasGoogle, hasSpotify }: Props) => {
           <span className="text-lg">🎧</span>
         </div>
         <h1 className="text-xl md:text-2xl font-semibold tracking-tight">
-          MoodTunes
+          Vibe
         </h1>
       </Link>
 
