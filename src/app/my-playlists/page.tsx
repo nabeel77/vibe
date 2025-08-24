@@ -2,9 +2,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/app/api/auth/[...nextauth]/route';
 import { prisma } from '@/app/lib/prisma';
 import Link from 'next/link';
-import type { Playlist } from '@prisma/client';
 
-// Fields we show on the card
 const playlistCardSelect = {
   id: true,
   provider: true,
@@ -18,24 +16,21 @@ const playlistCardSelect = {
   contextKey: true,
 } as const;
 
-// Strong, local TS type for the selected shape
-type PlaylistCard = Pick<
-  Playlist,
-  | 'id'
-  | 'provider'
-  | 'providerPlaylistId'
-  | 'url'
-  | 'mood'
-  | 'title'
-  | 'dateKey'
-  | 'itemCount'
-  | 'reused'
-  | 'contextKey'
->;
+type PlaylistCard = {
+  id: string;
+  provider: string;
+  providerPlaylistId: string;
+  url: string;
+  mood: string;
+  title: string;
+  dateKey: string;   // "YYYY-MM-DD"
+  itemCount: number;
+  reused: boolean;
+  contextKey: string;
+};
 
 export default async function PlaylistsPage() {
   const session = await getServerSession(authOptions);
-
   if (!session?.userId) {
     return (
       <main className="min-h-dvh flex items-center justify-center text-white">
@@ -44,12 +39,13 @@ export default async function PlaylistsPage() {
     );
   }
 
-  const playlists: PlaylistCard[] = await prisma.playlist.findMany({
+  // Sort by dateKey (YYYY-MM-DD) then id as a tiebreaker
+  const playlists = (await prisma.playlist.findMany({
     where: { userId: session.userId },
     orderBy: [{ dateKey: 'desc' }, { id: 'desc' }],
     take: 200,
     select: playlistCardSelect,
-  });
+  })) as PlaylistCard[];
 
   return (
     <main className="min-h-dvh bg-gradient-to-br from-indigo-600 via-purple-600 to-pink-600 text-white">
